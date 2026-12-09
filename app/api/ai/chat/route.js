@@ -6,6 +6,7 @@ import { ChatGoogleGenerativeAI } from '@langchain/google-genai';
 import { z } from 'zod';
 import { loadServerEnvOnce } from '../../lib/loadEnv';
 import { getBatchQuotes, getQuote } from '../../lib/finnhub';
+import { getMarketNews } from '../../lib/newsApi';
 import { isTrustedOrigin } from '../../lib/requestSecurity';
 import getConnection from '../../lib/mysql';
 import jwtUtil from '../../lib/jwt';
@@ -24,7 +25,7 @@ const GEMINI_MODEL = process.env.GEMINI_MODEL || 'gemini-3-flash-preview';
 const MAX_SESSION_MESSAGES = Number(process.env.AI_CHAT_SESSION_MESSAGE_LIMIT || 40);
 const MAX_SAVED_CHATS = 3;
 const STOCKS_FETCH_TIMEOUT_MS = Number(process.env.AI_STOCKS_FETCH_TIMEOUT_MS || 12000);
-const NEWS_FETCH_TIMEOUT_MS = Number(process.env.AI_NEWS_FETCH_TIMEOUT_MS || 12000);
+const NEWS_FETCH_TIMEOUT_MS = Number(process.env.AI_NEWS_FETCH_TIMEOUT_MS || 20000);
 const CHROMA_TIMEOUT_MS = 1500; // Force fast timeout so it doesn't hang if Chroma is down
 const AI_INFER_TIMEOUT_MS = Number(process.env.AI_INFER_TIMEOUT_MS || 60000);
 const ML_SERVICE_URL = process.env.ML_SERVICE_URL || 'http://localhost:8001';
@@ -245,16 +246,23 @@ async function fetchStocksFromApi(origin) {
     }));
 }
 
-async function fetchNewsFromApi(origin) {
+async function fetchNewsForChat() {
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), NEWS_FETCH_TIMEOUT_MS);
-  const res = await fetch(`${origin}/api/news/realtime?count=50`, { cache: 'no-store', signal: controller.signal })
-    .catch(() => null)
-    .finally(() => clearTimeout(timeoutId));
-  if (!res) return [];
-  if (!res.ok) return [];
-  const data = await res.json().catch(() => ({}));
-  return Array.isArray(data?.news) ? data.news : [];
+  try {
+    const result = await getMarketNews({
+      pageSize: 10,
+      maxArticles: 10,
+      ttlMs: 15 * 60_000,
+      signal: controller.signal,
+    });
+    return result.items;
+  } catch (error) {
+    console.error('AI news fetch failed:', error instanceof Error ? error.message : error);
+    return [];
+  } finally {
+    clearTimeout(timeoutId);
+  }
 }
 
 function toStockDocs(stocks) {
@@ -583,7 +591,7 @@ export async function POST(req) {
 
     const origin = req.nextUrl.origin;
     const stocks = await fetchStocksFromApi(origin);
-    const news = await fetchNewsFromApi(origin);
+    const news = await fetchNewsForChat();
 
     // The chat can still answer and the trade tool gets its own live quote.
     // Do not reject the whole prompt just because the dashboard feed is slow.

@@ -88,6 +88,7 @@ export async function getMarketNews(options = {}) {
 
   const response = await fetch(`${API_BASE}/everything?${qs.toString()}`, {
     next: { revalidate },
+    signal: options.signal,
   });
 
   if (!response.ok) {
