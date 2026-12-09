@@ -4,6 +4,7 @@ import getConnection from '../../lib/mysql';
 import jwtUtil from '../../lib/jwt';
 import { getQuote } from '../../lib/finnhub';
 import { isTrustedOrigin } from '../../lib/requestSecurity';
+import { ensureAlertsTable } from '../../lib/alertMonitor';
 
 function validSymbol(value) {
   return /^[A-Z][A-Z0-9.]{0,19}$/.test(value);
@@ -139,14 +140,22 @@ export async function POST(req) {
       return NextResponse.json({ error: 'Invalid alert details.' }, { status: 400 });
     }
 
-    const response = await fetch(`${req.nextUrl.origin}/api/alerts`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', cookie: req.headers.get('cookie') || '', origin: req.nextUrl.origin },
-      body: JSON.stringify({ symbol, direction, targetPrice }),
-    });
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok) return NextResponse.json({ error: data.error || 'Unable to create alert.' }, { status: response.status });
-    return NextResponse.json({ answer: `Alert created: notify you when ${symbol} goes ${direction} $${targetPrice.toFixed(2)}.` });
+    try {
+      const conn = await getConnection();
+      try {
+        await ensureAlertsTable(conn);
+        await conn.query(
+          'INSERT INTO price_alerts (user_id, symbol, direction, target_price) VALUES (?, ?, ?, ?)',
+          [user.sub, symbol, direction, targetPrice]
+        );
+      } finally {
+        conn.release();
+      }
+      return NextResponse.json({ answer: `Alert created: notify you when ${symbol} goes ${direction} $${targetPrice.toFixed(2)}.` });
+    } catch (error) {
+      console.error('AI alert creation failed:', error);
+      return NextResponse.json({ error: 'Unable to create alert. Please try again.' }, { status: 500 });
+    }
   }
 
   if (action.type === 'observation') {
