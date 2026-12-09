@@ -3,6 +3,7 @@ import getConnection from '../lib/mysql';
 import jwtUtil from '../lib/jwt';
 import { getBatchQuotes, getQuote } from '../lib/finnhub';
 import { isTrustedOrigin } from '../lib/requestSecurity';
+import { ensureObservationTables } from '../lib/observationSchema';
 
 async function getUserId(req) {
   const token = req.cookies.get(jwtUtil.ACCESS_TOKEN_COOKIE)?.value;
@@ -11,45 +12,6 @@ async function getUserId(req) {
     return String((await jwtUtil.verifyAccessToken(token)).sub);
   } catch {
     return null;
-  }
-}
-
-async function ensureTables(conn) {
-  await conn.query(`
-    CREATE TABLE IF NOT EXISTS stock_observations (
-      id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
-      user_id BIGINT UNSIGNED NOT NULL,
-      symbol VARCHAR(20) NOT NULL,
-      thesis VARCHAR(500) NOT NULL,
-      start_price DECIMAL(14, 2) NOT NULL,
-      started_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-      end_at DATETIME NOT NULL,
-      status ENUM('active', 'completed') NOT NULL DEFAULT 'active',
-      PRIMARY KEY (id),
-      KEY idx_observations_user_status (user_id, status),
-      CONSTRAINT fk_observations_user FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
-  `);
-  await conn.query(`
-    CREATE TABLE IF NOT EXISTS observation_snapshots (
-      id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
-      observation_id BIGINT UNSIGNED NOT NULL,
-      price DECIMAL(14, 2) NOT NULL,
-      recorded_on DATE NOT NULL,
-      recorded_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-      PRIMARY KEY (id),
-      UNIQUE KEY uq_observation_snapshot_time (observation_id, recorded_at),
-      CONSTRAINT fk_observation_snapshot FOREIGN KEY (observation_id) REFERENCES stock_observations (id) ON DELETE CASCADE
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
-  `);
-  const [oldIndex] = await conn.query("SHOW INDEX FROM observation_snapshots WHERE Key_name = 'uq_observation_daily_snapshot'");
-  if (oldIndex.length) {
-    // The older daily index also supports this foreign key. Replace the key and
-    // then add the foreign key back so snapshots can be stored every 15 minutes.
-    await conn.query('ALTER TABLE observation_snapshots DROP FOREIGN KEY fk_observation_snapshot');
-    await conn.query('ALTER TABLE observation_snapshots DROP INDEX uq_observation_daily_snapshot');
-    await conn.query('ALTER TABLE observation_snapshots ADD UNIQUE KEY uq_observation_snapshot_time (observation_id, recorded_at)');
-    await conn.query('ALTER TABLE observation_snapshots ADD CONSTRAINT fk_observation_snapshot FOREIGN KEY (observation_id) REFERENCES stock_observations (id) ON DELETE CASCADE');
   }
 }
 
@@ -79,7 +41,7 @@ export async function GET(req) {
   try {
     const conn = await getConnection();
     try {
-      await ensureTables(conn);
+      await ensureObservationTables(conn);
       const [activeRows] = await conn.query(
         isMonitor
           ? "SELECT id, symbol, end_at FROM stock_observations WHERE status = 'active'"
@@ -139,7 +101,7 @@ export async function POST(req) {
     if (!quote?.price) return NextResponse.json({ error: 'Live price is unavailable for this symbol.' }, { status: 400 });
     const conn = await getConnection();
     try {
-      await ensureTables(conn);
+      await ensureObservationTables(conn);
       const [active] = await conn.query("SELECT id FROM stock_observations WHERE user_id = ? AND status = 'active'", [userId]);
       if (active.length >= 10) return NextResponse.json({ error: 'Keep up to 10 active observations at a time.' }, { status: 400 });
       const [result] = await conn.query(
@@ -163,7 +125,7 @@ export async function DELETE(req) {
   if (!userId || !Number.isInteger(id) || id <= 0) return NextResponse.json({ error: 'Invalid observation.' }, { status: 400 });
   const conn = await getConnection();
   try {
-    await ensureTables(conn);
+    await ensureObservationTables(conn);
     await conn.query('DELETE FROM stock_observations WHERE id = ? AND user_id = ?', [id, userId]);
     return NextResponse.json({ ok: true });
   } finally {

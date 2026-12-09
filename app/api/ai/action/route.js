@@ -5,6 +5,7 @@ import jwtUtil from '../../lib/jwt';
 import { getQuote } from '../../lib/finnhub';
 import { isTrustedOrigin } from '../../lib/requestSecurity';
 import { ensureAlertsTable } from '../../lib/alertMonitor';
+import { ensureObservationTables } from '../../lib/observationSchema';
 
 function validSymbol(value) {
   return /^[A-Z][A-Z0-9.]{0,19}$/.test(value);
@@ -165,14 +166,27 @@ export async function POST(req) {
       return NextResponse.json({ error: 'Invalid observation details.' }, { status: 400 });
     }
 
-    const response = await fetch(`${req.nextUrl.origin}/api/observations`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', cookie: req.headers.get('cookie') || '', origin: req.nextUrl.origin },
-      body: JSON.stringify({ symbol, thesis, hours }),
-    });
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok) return NextResponse.json({ error: data.error || 'Unable to create observation.' }, { status: response.status });
-    return NextResponse.json({ answer: `Observation started for ${symbol} for ${hours} hour${hours === 1 ? '' : 's'}.` });
+    try {
+      const quote = await getQuote(symbol);
+      if (!quote?.price) return NextResponse.json({ error: 'Live price is unavailable for this symbol.' }, { status: 400 });
+      const conn = await getConnection();
+      try {
+        await ensureObservationTables(conn);
+        const [active] = await conn.query("SELECT id FROM stock_observations WHERE user_id = ? AND status = 'active'", [user.sub]);
+        if (active.length >= 10) return NextResponse.json({ error: 'Keep up to 10 active observations at a time.' }, { status: 400 });
+        const [result] = await conn.query(
+          'INSERT INTO stock_observations (user_id, symbol, thesis, start_price, end_at) VALUES (?, ?, ?, ?, DATE_ADD(UTC_TIMESTAMP(), INTERVAL ? HOUR))',
+          [user.sub, symbol, thesis, quote.price, hours]
+        );
+        await conn.query('INSERT INTO observation_snapshots (observation_id, price, recorded_on) VALUES (?, ?, UTC_DATE())', [result.insertId, quote.price]);
+      } finally {
+        conn.release();
+      }
+      return NextResponse.json({ answer: `Observation started for ${symbol} for ${hours} hour${hours === 1 ? '' : 's'}.` });
+    } catch (error) {
+      console.error('AI observation creation failed:', error);
+      return NextResponse.json({ error: 'Unable to create observation. Please try again.' }, { status: 500 });
+    }
   }
 
   return NextResponse.json({ error: 'Unsupported action.' }, { status: 400 });
