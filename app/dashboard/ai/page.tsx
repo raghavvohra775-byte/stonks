@@ -64,36 +64,23 @@ export default function AiChatPage() {
   const listRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    let localHistory: {id: string, date: string}[] = [];
-    try {
-      const stored = localStorage.getItem(RECENT_SESSIONS_KEY);
-      if (stored) localHistory = JSON.parse(stored);
-    } catch {}
-
     const oldSession = localStorage.getItem(SESSION_KEY);
-    if (localHistory.length === 0 && oldSession) {
-      localHistory = [{ id: oldSession, date: new Date().toISOString() }];
-    }
-
     fetch('/api/ai/chat?list=1', { cache: 'no-store' })
-      .then((res) => res.ok ? res.json() : { sessions: [] })
+      .then((res) => {
+        if (!res.ok) throw new Error('Unable to load saved chats.');
+        return res.json();
+      })
       .then((data) => {
         const saved = Array.isArray(data?.sessions) ? data.sessions : [];
-        const merged = [...saved, ...localHistory.filter((item) => !saved.some((session: { id: string }) => session.id === item.id))].slice(0, 3);
-        const active = merged.find((item) => item.id === oldSession) || merged[0] || { id: makeId(), date: new Date().toISOString() };
-        const sessions = merged.length ? merged : [active];
+        const active = saved.find((item: { id: string }) => item.id === oldSession) || saved[0] || { id: makeId(), date: new Date().toISOString() };
+        const sessions = saved.length ? saved : [active];
         localStorage.setItem(RECENT_SESSIONS_KEY, JSON.stringify(sessions));
         localStorage.setItem(SESSION_KEY, active.id);
         setRecentSessions(sessions);
         setSessionId(active.id);
       })
       .catch(() => {
-        const active = localHistory[0] || { id: makeId(), date: new Date().toISOString() };
-        const sessions = localHistory.length ? localHistory : [active];
-        localStorage.setItem(RECENT_SESSIONS_KEY, JSON.stringify(sessions));
-        localStorage.setItem(SESSION_KEY, active.id);
-        setRecentSessions(sessions);
-        setSessionId(active.id);
+        setError('Unable to load saved chats. Please refresh and try again.');
       });
   }, []);
 

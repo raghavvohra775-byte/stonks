@@ -103,7 +103,12 @@ async function saveChatTurn(userId, sessionId, prompt, answer, action = null) {
   const conn = await getConnection();
   try {
     await ensureChatTables(conn);
-    const [sessions] = await conn.query('SELECT id FROM ai_chat_sessions WHERE id = ? AND user_id = ? LIMIT 1', [sessionId, userId]);
+    const [sessions] = await conn.query('SELECT user_id FROM ai_chat_sessions WHERE id = ? LIMIT 1', [sessionId]);
+    if (sessions.length && String(sessions[0].user_id) !== String(userId)) {
+      const error = new Error('This chat belongs to another account. Refresh the page to start your own chat.');
+      error.statusCode = 409;
+      throw error;
+    }
     if (!sessions.length) {
       const [countRows] = await conn.query('SELECT COUNT(*) AS total FROM ai_chat_sessions WHERE user_id = ?', [userId]);
       if (Number(countRows[0].total) >= MAX_SAVED_CHATS) {
@@ -111,7 +116,17 @@ async function saveChatTurn(userId, sessionId, prompt, answer, action = null) {
         error.statusCode = 429;
         throw error;
       }
-      await conn.query('INSERT INTO ai_chat_sessions (id, user_id) VALUES (?, ?)', [sessionId, userId]);
+      try {
+        await conn.query('INSERT INTO ai_chat_sessions (id, user_id) VALUES (?, ?)', [sessionId, userId]);
+      } catch (error) {
+        if (error?.code !== 'ER_DUP_ENTRY') throw error;
+        const [owner] = await conn.query('SELECT user_id FROM ai_chat_sessions WHERE id = ? LIMIT 1', [sessionId]);
+        if (String(owner[0]?.user_id) !== String(userId)) {
+          const conflict = new Error('This chat belongs to another account. Refresh the page to start your own chat.');
+          conflict.statusCode = 409;
+          throw conflict;
+        }
+      }
     }
     const [result] = await conn.query(
       'INSERT INTO ai_chat_messages (session_id, role, text, action_json) VALUES (?, ?, ?, ?), (?, ?, ?, ?)',
